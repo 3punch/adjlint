@@ -112,6 +112,64 @@ def test_an_al001_from_default_band_carries_its_source(tmp_path, capsys):
     assert "fix=confirm the market's price-limit ladder" in out
 
 
+def _finite_ladder(tmp_path) -> str:
+    # Valid under validate(): a finite rung and a default_band, no catch-all.
+    return _profile_file(
+        tmp_path,
+        {"name": "finite", "band_ladder": [["100", "0.05"]], "default_band": "0.20"},
+    )
+
+
+def test_a_close_above_every_finite_rung_states_the_default_band_fallback(tmp_path, capsys):
+    # 200 is above the only rung (bound 100 at 5%), so the 200 -> 260 move is
+    # judged against default_band. The summary must say so, and the AL001
+    # detail keeps the same source and fix a ladderless breach already carries.
+    prices = tmp_path / "p.csv"
+    prices.write_text(
+        "symbol,date,close\nAAA,2026-06-01,200\nAAA,2026-06-02,260\n",
+        encoding="utf-8",
+    )
+    assert main(["audit", "--prices", str(prices), "--profile-file", _finite_ladder(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    assert "band-limit=default_band 20.00%" in out
+    assert "AL001" in out
+    assert "band_source=default_band" in out
+    assert "fix=confirm the market's price-limit ladder" in out
+    assert "1 error" in out
+
+
+def test_a_move_inside_default_band_still_names_the_exhausted_ladder(tmp_path, capsys):
+    # 200 clears the only rung, but 200 -> 230 is 15%, inside the 20% fallback,
+    # so AL001 stays quiet. The summary still names the guess the audit used.
+    prices = tmp_path / "p.csv"
+    prices.write_text(
+        "symbol,date,close\nAAA,2026-06-01,200\nAAA,2026-06-02,230\n",
+        encoding="utf-8",
+    )
+    assert main(["audit", "--prices", str(prices), "--profile-file", _finite_ladder(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "clean" in out
+    assert "band-limit=default_band 20.00%" in out
+    assert "AL001" not in out
+
+
+def test_a_finite_ladder_covering_the_previous_close_has_no_default_band_notice(tmp_path, capsys):
+    # Same ladder, but the previous close equals the last bound, so the 5%
+    # rung covers it. The breach is a ladder breach: no summary notice, no
+    # band_source, no fix hint.
+    prices = tmp_path / "p.csv"
+    prices.write_text(
+        "symbol,date,close\nAAA,2026-06-01,100\nAAA,2026-06-02,110\n",
+        encoding="utf-8",
+    )
+    assert main(["audit", "--prices", str(prices), "--profile-file", _finite_ladder(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    assert "AL001" in out
+    assert "band-limit=" not in out
+    assert "band_source" not in out
+    assert "fix=" not in out
+
+
 def test_a_profile_file_is_used_and_wins_over_profile(capsys, tmp_path):
     path = _profile_file(tmp_path, {"name": "bse", "weekend_days": [6], "band_ladder": [[None, "0.05"]]})
     main([*BASE, "--profile-file", path])

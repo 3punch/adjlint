@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import itertools
 import sys
 from decimal import Decimal, InvalidOperation
 
@@ -163,6 +164,26 @@ def _series(args, profile: MarketProfile):
     ]
 
 
+def _audited_against_default_band(series, profile: MarketProfile) -> bool:
+    """Whether this audit judged a session against the flat ``default_band``.
+
+    A ladderless profile always does, including a series too short to form a
+    pair. A ladder does only when an audited previous close -- the same
+    positive close ``AL001`` looks up -- sits above every finite rung. A
+    catch-all ``None`` last rung covers every close, so it never qualifies.
+    """
+    if not profile.has_band_ladder:
+        return True
+    for item in series:
+        ordered = sorted(item.bars, key=lambda bar: bar.date)
+        for previous, _current in itertools.pairwise(ordered):
+            if previous.close <= 0:
+                continue
+            if profile.band_limit_source(previous.close)[1] == "default_band":
+                return True
+    return False
+
+
 def _exit_code(findings, fail_on: str) -> int:
     if fail_on == "never":
         return EXIT_CLEAN
@@ -214,11 +235,11 @@ def main(argv: list[str] | None = None) -> int:
         "bars": sum(len(s.bars) for s in series),
         "events": sum(len(s.actions) for s in series),
     }
-    if not profile.has_band_ladder:
-        # A ladderless profile audits every session against default_band, a
-        # flat guess rather than a market rule (issue #9). Say so in every
-        # report format, or a feed that clears the guess passes silently
-        # while looking like it was checked against the real ladder.
+    if _audited_against_default_band(series, profile):
+        # default_band is a flat guess, not a market rule (issue #9). Name it
+        # when the profile has no ladder, and when a previous close sits above
+        # every finite rung. Otherwise a feed that clears the guess passes
+        # silently while looking checked against the real ladder.
         meta["band-limit"] = f"default_band {profile.default_band * 100:.2f}%"
     text = render(findings, args.format, meta, source_file=args.source_file)
     if args.output:
