@@ -80,6 +80,11 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--enable", type=_codes, default=None, help="run only these rule codes")
     run.add_argument("--disable", type=_codes, default=frozenset(), help="skip these rule codes")
     run.add_argument("--format", "-f", choices=FORMATS, default="text")
+    run.add_argument(
+        "--source-file",
+        metavar="PATH",
+        help="path the caller wants on --format github annotations",
+    )
     run.add_argument("--fail-on", choices=FAIL_ON, default="error", dest="fail_on")
     run.add_argument("--output", "-o", help="write the report here instead of stdout")
 
@@ -191,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
         "bars": sum(len(s.bars) for s in series),
         "events": sum(len(s.actions) for s in series),
     }
-    text = render(findings, args.format, meta)
+    text = render(findings, args.format, meta, source_file=args.source_file)
     if args.output:
         with open(args.output, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)

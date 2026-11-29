@@ -37,6 +37,14 @@ def test_markdown_output_renders_a_table(capsys):
     assert "| Severity | Symbol | Date | Code | Rule | Message |" in out
 
 
+def test_github_format_annotates_the_named_source_file(capsys):
+    assert main([*BASE, "--format", "github", "--source-file", "prices.csv"]) == 1
+    out = capsys.readouterr().out
+    assert "::error file=prices.csv,title=AL001 band-limit-breach::WEBM 2026-06-16 daily move 14.70%25" in out
+    assert "::error file=prices.csv,title=AL002 action-not-applied::" in out
+    assert "::warning file=prices.csv,title=AL003 unclassified-gap::WEBM 2026-06-01 " in out
+
+
 def test_disabling_rules_can_make_the_gate_green(capsys):
     assert main([*BASE, "--disable", "AL001,AL002,AL003"]) == 0
     assert "clean" in capsys.readouterr().out

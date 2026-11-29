@@ -42,7 +42,7 @@ ingest, in CI, before the data reaches a model.
 | **Zero runtime dependencies** | pure standard library. A quality gate that drags in a dependency tree is a gate nobody keeps in CI |
 | **`Decimal` end to end** | adjustment factors are compounded across years of history; float drift has no business being in that product |
 | **Never imputes** | an event with no derivable reference price is reported as `AL003 unclassified-gap` for a human, not silently filled |
-| **CI-native** | `--format json`, exit code `1` on findings, `--fail-on` to choose what blocks a merge |
+| **CI-native** | `--format json` and `--format github`, exit code `1` on findings, `--fail-on` to choose what blocks a merge |
 | **Regional-export tolerant** | UTF-8 BOMs, thousands separators, Persian/Arabic-Indic digits, `YYYY/MM/DD`, and UTC timestamps floored in the *market's* timezone |
 
 ## Install
@@ -215,6 +215,7 @@ adjlint audit -p prices.csv --calendar sessions-2026.csv
 | `--stale-streak` | `5` | Identical closes that count as a frozen feed |
 | `--enable` / `--disable` | all | Select rules by code |
 | `--fail-on` | `error` | `error`, `warning`, `info` or `never` |
+| `--source-file` | omitted | Path recorded on `--format github` annotations |
 | `--delimiter` | sniffed | Field separator for **every** input at once (`,`, `;` or tab); force one for exports detection cannot settle |
 
 Exchange and broker exports often arrive semicolon- or tab-separated. The
@@ -230,20 +231,45 @@ the missing column instead, because a missing column is not a delimiter problem.
 
 ## CI
 
+Exit codes: `0` clean, `1` findings at or above `--fail-on`, `2` usage or
+unreadable input.
+
+`adjlint audit --format github` prints one
+[workflow command](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands)
+per finding. Actions turns each line into an annotation on the Checks tab and,
+with `--source-file`, on that file:
+
 ```yaml
 - name: Lint market data
   run: |
     pip install adjlint
-    adjlint audit -p prices.csv -a actions.csv --format md --output adjlint-report.md
+    adjlint audit -p prices.csv -a actions.csv \
+      --format github --source-file prices.csv
+```
+
+`error` findings are `::error`, `warning` findings are `::warning`, and `info`
+findings are `::notice`. The title is the code and the rule name
+(`AL001 band-limit-breach`). The message is the symbol, the session date, the
+finding text, and any details. `--source-file` is the caller's file hint, and
+`line` is left unset because the row mapping belongs to the caller. GitHub
+then shows the annotation on line 1 of that file.
+
+Reserved characters follow the workflow-command grammar. In the message, `%`
+is written `%25`, a carriage return `%0D` and a newline `%0A` (`%` first, so
+those encodings are not encoded again). `file` and `title` also encode `:` as
+`%3A` and `,` as `%2C`. The runner decodes them before the annotation is
+shown, so a raw log shows `%25` where the Checks tab shows `%`.
+
+A Markdown report is still what you upload when you want a file on the run:
+
+```yaml
 - name: Keep the report
-  uses: actions/upload-artifact@v4
+  run: adjlint audit -p prices.csv -a actions.csv --format md --output adjlint-report.md
+- uses: actions/upload-artifact@v4
   with:
     name: adjlint-report
     path: adjlint-report.md
 ```
-
-Exit codes: `0` clean, `1` findings at or above `--fail-on`, `2` usage or
-unreadable input.
 
 ## Design decisions
 
