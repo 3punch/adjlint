@@ -76,6 +76,42 @@ def _profile_file(tmp_path, profile) -> str:
     return str(path)
 
 
+def test_a_ladderless_profile_states_the_band_is_default_band(capsys, tmp_path):
+    # Issue #9: a profile with no ladder audits every session against the flat
+    # default_band, and the report must say so -- otherwise a feed that clears
+    # the guess passes silently while looking checked against a real ladder.
+    assert main(["audit", "--prices", PRICES, "--actions", ACTIONS, "--profile", "generic"]) == 1
+    assert "band-limit=default_band 20.00%" in capsys.readouterr().out
+    ladderless = _profile_file(
+        tmp_path, {"name": "tse", "timezone": "Asia/Tehran", "weekend_days": [4]}
+    )
+    main(["audit", "--prices", PRICES, "--actions", ACTIONS, "--profile-file", ladderless])
+    assert "band-limit=default_band 20.00%" in capsys.readouterr().out
+
+
+def test_a_ladder_profile_report_has_no_default_band_notice(capsys):
+    assert main(BASE) == 1
+    out = capsys.readouterr().out
+    # "band-limit" alone also matches the rule name "band-limit-breach"; the
+    # notice is the `band-limit=` meta entry in the summary line.
+    assert "band-limit=" not in out
+    assert "band_source" not in out
+
+
+def test_an_al001_from_default_band_carries_its_source(tmp_path, capsys):
+    prices = tmp_path / "p.csv"
+    prices.write_text(
+        "symbol,date,close\nAAA,2026-06-01,100\nAAA,2026-06-02,130\n",
+        encoding="utf-8",
+    )
+    assert main(["audit", "--prices", str(prices)]) == 1  # default profile is generic
+    out = capsys.readouterr().out
+    assert "AL001" in out
+    assert "band-limit=default_band 20.00%" in out
+    assert "band_source=default_band" in out
+    assert "fix=confirm the market's price-limit ladder" in out
+
+
 def test_a_profile_file_is_used_and_wins_over_profile(capsys, tmp_path):
     path = _profile_file(tmp_path, {"name": "bse", "weekend_days": [6], "band_ladder": [[None, "0.05"]]})
     main([*BASE, "--profile-file", path])

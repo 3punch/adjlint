@@ -43,7 +43,7 @@ def counts(findings) -> dict[str, int]:
 def _meta_line(meta: dict | None, sep: str = " | ") -> str:
     meta = meta or {}
     parts = [f"adjlint {meta.get('version', VERSION)}"]
-    for key in ("profile", "calendar", "symbols", "bars", "events"):
+    for key in ("profile", "calendar", "symbols", "bars", "events", "band-limit"):
         value = meta.get(key)
         if value is not None:
             parts.append(f"{key}={value}")

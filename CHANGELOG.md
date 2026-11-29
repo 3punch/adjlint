@@ -29,6 +29,10 @@ starts or stops firing silently is a breaking change for a CI gate.
   traceback. `validate()` now also rejects `weekend_days` outside 0-6 and an
   unknown `timezone` (when the machine has a zone database to check against),
   and names the failing `band_ladder` rung.
+- An audit against a profile with no price-limit ladder now says so in the
+  report summary (`band-limit=default_band 20.00%`), and an `AL001` fired
+  from that fallback carries `band_source=default_band` plus a `fix=` hint.
+  A ladder-bearing profile's report is unchanged. Fixes #9.
 
 ## 0.1.0
 

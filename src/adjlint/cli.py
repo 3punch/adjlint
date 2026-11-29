@@ -214,6 +214,12 @@ def main(argv: list[str] | None = None) -> int:
         "bars": sum(len(s.bars) for s in series),
         "events": sum(len(s.actions) for s in series),
     }
+    if not profile.has_band_ladder:
+        # A ladderless profile audits every session against default_band, a
+        # flat guess rather than a market rule (issue #9). Say so in every
+        # report format, or a feed that clears the guess passes silently
+        # while looking like it was checked against the real ladder.
+        meta["band-limit"] = f"default_band {profile.default_band * 100:.2f}%"
     text = render(findings, args.format, meta, source_file=args.source_file)
     if args.output:
         with open(args.output, "w", encoding="utf-8", newline="\n") as handle:
