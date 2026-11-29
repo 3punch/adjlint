@@ -158,6 +158,28 @@ def test_rules_catalog_covers_the_whole_registry(capsys):
         assert code in out and item.name in out
 
 
+def test_explain_prints_the_rule_contract(capsys):
+    assert main(["explain", "al002"]) == 0
+    out = capsys.readouterr().out
+    rule = RULES["AL002"]
+    assert out.startswith(f"{rule.code}  {rule.default_severity.value}  {rule.name}\n")
+    assert rule.summary in out
+    assert rule.detail in out
+    assert "assumption:" in out
+    assert "formula:" in out
+    assert "example:" in out
+    assert "--disable AL002" in out
+    assert "WEBM,2026-06-18" in out
+
+
+def test_explain_unknown_code_is_a_usage_error(capsys):
+    assert main(["explain", "AL999"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("adjlint:")
+    assert "AL999" in err
+    assert "unknown rule" in err
+
+
 def test_profiles_command_emits_json(capsys):
     assert main(["profiles"]) == 0
     assert set(json.loads(capsys.readouterr().out)) == {"generic", "tse"}

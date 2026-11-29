@@ -21,8 +21,10 @@ No build step, no services, no network. The suite runs in well under a second.
 ## Adding a rule
 
 1. Register it in `src/adjlint/rules.py` with the `@rule` decorator: a stable
-   `ALnnn` code, a kebab-case name, a one-line summary, and the default severity.
-   Codes are append-only -- never reuse or renumber one.
+   `ALnnn` code, a kebab-case name, a one-line summary, the default severity,
+   and a `detail` contract (assumption, formula, a real triggering example, and
+   how to `--disable` it). Codes are append-only -- never reuse or renumber one.
+   `tests/test_rules.py` rejects an empty `detail` and re-runs the example.
 2. Yield `Finding` objects through `ctx.finding(...)`, and put anything a user
    would act on into `details`. A finding that cannot be acted on from the report
    alone is not finished.

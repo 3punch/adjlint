@@ -88,7 +88,11 @@ adjlint audit -p prices.csv -a actions.csv --format json --fail-on error || exit
 
 ## The rule catalog
 
-`adjlint rules` prints this table.
+`adjlint rules` prints this table. `adjlint explain AL002` prints one rule:
+its severity, the assumption and formula it tests, a minimal example that
+triggers it, and the `--disable` flag that suppresses it. The examples for
+rules the shipped `examples/` data trips are rows from those files.
+`adjlint explain AL999` is a usage error (exit code 2).
 
 | Code | Default | Name | Catches |
 | --- | --- | --- | --- |

@@ -14,6 +14,9 @@ starts or stops firing silently is a breaking change for a CI gate.
   `--source-file`. `%`, CR and LF are percent-encoded in the message, and
   property values also encode `:` and `,`. The reporter leaves `line` unset;
   the file/line mapping belongs to the caller.
+- `adjlint explain <code>` prints one rule's severity, the assumption and formula
+  it tests, a worked example, and how to suppress it with `--disable`. An unknown
+  code exits 2. Every `RULES` entry carries that contract in `detail`.
 - CSV inputs are dialect-sniffed (comma, semicolon or tab) and the guess is
   checked against the columns each reader needs, so a separator that happens to
   appear inside a column name no longer wins. A `--delimiter` override covers
