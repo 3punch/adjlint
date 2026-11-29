@@ -103,6 +103,77 @@ adjlint audit -p prices.csv -a actions.csv --format json --fail-on error || exit
 | `AL009` | warning | `frozen-price-streak` | Identical closes across N sessions -- a feed that stopped updating |
 | `AL010` | warning | `base-price-disagreement` | A declared base price that contradicts the series close |
 
+### The `AL002` tolerance heuristic
+
+`AL002` is the heuristic in the catalog. It flags a booked split, bonus,
+dividend or rights issue whose reset never shows up in the price, including
+a small cash dividend that sits inside a wide daily band. In that case
+`AL001` stays quiet, because the move is inside the band, and a maintainer
+of someone else's feed will read the finding as a false positive. The
+decision is the comparison below.
+
+The expected reset is the product of that session's adjustment factors,
+minus one. The observed move is the session open against the previous close,
+or the close when the bar has no open. The event is unapplied when the
+observation is much closer to zero than to the expectation -- when it sits
+in the inner quarter of the reset:
+
+```
+|observed| <= |expected| / 4
+```
+
+`--tolerance` is a floor on `|expected|`, in the fraction from the
+configuration table (default `0.005`, half a percent). A reset at or inside
+that floor is left unjudged. The quarter above stays as it is.
+
+Worked example: a small dividend against the wide `generic` band (+/-20%).
+Twenty units of cash on a previous close of 1000, and the next session
+opens at 995.
+
+```csv
+symbol,date,open,close
+SML,2026-06-01,1000,1000
+SML,2026-06-02,995,995
+```
+
+```csv
+symbol,kind,effective_date,cash_per_share
+SML,dividend,2026-06-02,20
+```
+
+```bash
+adjlint audit --prices al002-prices.csv --actions al002-actions.csv --profile generic
+```
+
+The report names `AL002` only. `-0.50%` is a quarter of the `-2.00%` reset
+and the comparison is `<=`, so the open is unapplied. `AL001` stays out of
+this report: a reset of this size on a +/-20% band stays inside the limit.
+
+```
+adjlint 0.1.0 | profile=generic | calendar=generic | symbols=1 | bars=2 | events=1
+
+  error   SML      2026-06-02 AL002 action-not-applied
+          1 booked event(s) imply a -2.00% reset but the session opened -0.50% off the previous close
+            expected=-2.00%
+            observed=-0.50%
+            price_field=open
+
+1 error
+```
+
+`--tolerance 0.02` is that `-2.00%` reset written as a fraction. The same
+files then come back clean, because the expected move is inside the floor:
+
+```bash
+adjlint audit --prices al002-prices.csv --actions al002-actions.csv --profile generic --tolerance 0.02
+```
+
+```
+adjlint 0.1.0 | profile=generic | calendar=generic | symbols=1 | bars=2 | events=1
+
+clean - no findings
+```
+
 ## How the maths works
 
 Every action type collapses into one formula, because each action is expressed
