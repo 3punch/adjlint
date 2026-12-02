@@ -107,20 +107,30 @@ adjlint audit -p prices.csv -a actions.csv --format json --fail-on error || exit
 
 `AL002` is the heuristic in the catalog. It flags a booked split, bonus,
 dividend or rights issue whose reset never shows up in the price, including
-a small cash dividend that sits inside a wide daily band. In that case
-`AL001` stays quiet, because the move is inside the band, and a maintainer
-of someone else's feed will read the finding as a false positive. The
-decision is the comparison below.
+a small cash dividend that sits inside a wide daily band. `AL001` and
+`AL002` do not look at the same prices. `AL001` compares the session close
+with the adjusted base, so an open inside the band does not keep it quiet.
+`AL002` compares the open with the previous close. When the session close
+stays inside the band of the adjusted base, only `AL002` speaks, and a
+maintainer of someone else's feed will read the finding as a false
+positive. The decision is the comparison below.
 
 The expected reset is the product of that session's adjustment factors,
 minus one. The observed move is the session open against the previous close,
-or the close when the bar has no open. The event is unapplied when the
+or the close when the bar has no open. That ratio is quantised to six
+decimal places before the comparison. The event is unapplied when the
 observation is much closer to zero than to the expectation -- when it sits
 in the inner quarter of the reset:
 
 ```
 |observed| <= |expected| / 4
 ```
+
+The six-decimal quantisation is part of the verdict. Previous close 1000,
+dividend 20, open 994.9996: the raw move is `-0.0050004`, outside the
+quarter boundary (`|expected| / 4` is `0.005`). Quantised to six decimal
+places it is `-0.005000`, the `<=` comparison holds, and the rule reports
+`AL002`.
 
 `--tolerance` is a floor on `|expected|`, in the fraction from the
 configuration table (default `0.005`, half a percent). A reset at or inside
@@ -147,7 +157,10 @@ adjlint audit --prices al002-prices.csv --actions al002-actions.csv --profile ge
 
 The report names `AL002` only. `-0.50%` is a quarter of the `-2.00%` reset
 and the comparison is `<=`, so the open is unapplied. `AL001` stays out of
-this report: a reset of this size on a +/-20% band stays inside the limit.
+this report because the close of 995 is inside the +/-20% band of the
+adjusted base (980). The open is not what keeps `AL001` quiet: the same
+dividend and open with a close of 1200 is a 22.45% move off that base, and
+both rules fire.
 
 ```
 adjlint 0.1.0 | profile=generic | calendar=generic | symbols=1 | bars=2 | events=1
