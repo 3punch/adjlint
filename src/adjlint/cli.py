@@ -164,24 +164,36 @@ def _series(args, profile: MarketProfile):
     ]
 
 
-def _audited_against_default_band(series, profile: MarketProfile) -> bool:
-    """Whether this audit judged a session against the flat ``default_band``.
+def _band_limit_fallback(series, profile: MarketProfile) -> str | None:
+    """How much of this audit was judged against the flat ``default_band``.
 
-    A ladderless profile always does, including a series too short to form a
-    pair. A ladder does only when an audited previous close -- the same
-    positive close ``AL001`` looks up -- sits above every finite rung. A
+    ``"all"`` when no session band came from a ladder, ``"mixed"`` when some did
+    and some did not, and ``None`` when the ladder covered every audited close.
+    A ladderless profile is always ``"all"``, including a series too short to
+    form a pair. A ladder falls back only when an audited previous close -- the
+    same positive close ``AL001`` looks up -- sits above every finite rung; a
     catch-all ``None`` last rung covers every close, so it never qualifies.
+
+    The distinction is not decoration. A summary line is one scalar, so calling
+    a whole audit ``default_band`` when most of its findings were checked
+    against the market's real ladder discredits findings that are sound -- the
+    opposite failure to the one issue #9 is about.
     """
     if not profile.has_band_ladder:
-        return True
+        return "all"
+    used_default = used_ladder = False
     for item in series:
         ordered = sorted(item.bars, key=lambda bar: bar.date)
         for previous, _current in itertools.pairwise(ordered):
             if previous.close <= 0:
                 continue
             if profile.band_limit_source(previous.close)[1] == "default_band":
-                return True
-    return False
+                used_default = True
+            else:
+                used_ladder = True
+    if not used_default:
+        return None
+    return "mixed" if used_ladder else "all"
 
 
 def _exit_code(findings, fail_on: str) -> int:
@@ -235,12 +247,14 @@ def main(argv: list[str] | None = None) -> int:
         "bars": sum(len(s.bars) for s in series),
         "events": sum(len(s.actions) for s in series),
     }
-    if _audited_against_default_band(series, profile):
-        # default_band is a flat guess, not a market rule (issue #9). Name it
-        # when the profile has no ladder, and when a previous close sits above
-        # every finite rung. Otherwise a feed that clears the guess passes
-        # silently while looking checked against the real ladder.
-        meta["band-limit"] = f"default_band {profile.default_band * 100:.2f}%"
+    fallback = _band_limit_fallback(series, profile)
+    if fallback:
+        # default_band is a flat guess, not a market rule (issue #9). Say so when
+        # the profile has no ladder, and when a previous close sits above every
+        # finite rung; say "ladder+" when only some checks fell back, so a real
+        # ladder breach is not dismissed as guesswork.
+        label = "ladder+default_band" if fallback == "mixed" else "default_band"
+        meta["band-limit"] = f"{label} {profile.default_band * 100:.2f}%"
     text = render(findings, args.format, meta, source_file=args.source_file)
     if args.output:
         with open(args.output, "w", encoding="utf-8", newline="\n") as handle:

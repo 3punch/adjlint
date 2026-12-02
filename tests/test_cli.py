@@ -153,6 +153,24 @@ def test_a_move_inside_default_band_still_names_the_exhausted_ladder(tmp_path, c
     assert "AL001" not in out
 
 
+def test_a_mixed_audit_says_only_some_bands_came_from_the_default(tmp_path, capsys):
+    # 90 and 100 are inside the only rung, 110 is above it, so one report holds
+    # ladder breaches and a fallback breach together. Naming the whole audit
+    # "default_band" would discredit the two ladder findings, which are sound.
+    prices = tmp_path / "p.csv"
+    prices.write_text(
+        "symbol,date,close\nAAA,2026-06-01,90\nAAA,2026-06-02,100\n"
+        "AAA,2026-06-03,110\nAAA,2026-06-04,200\n",
+        encoding="utf-8",
+    )
+    assert main(["audit", "--prices", str(prices), "--profile-file", _finite_ladder(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    assert "band-limit=ladder+default_band 20.00%" in out
+    assert "band-limit=default_band 20.00%" not in out
+    assert out.count("band_source=default_band") == 1
+    assert "3 errors" in out
+
+
 def test_a_finite_ladder_covering_the_previous_close_has_no_default_band_notice(tmp_path, capsys):
     # Same ladder, but the previous close equals the last bound, so the 5%
     # rung covers it. The breach is a ladder breach: no summary notice, no

@@ -30,8 +30,10 @@ starts or stops firing silently is a breaking change for a CI gate.
   unknown `timezone` (when the machine has a zone database to check against),
   and names the failing `band_ladder` rung.
 - An audit that falls back to the flat `default_band` now says so in the
-  report summary (`band-limit=default_band 20.00%`): a profile with no
-  price-limit ladder, or a previous close above every finite rung. An
+  report summary: `band-limit=default_band 20.00%` when no session band came
+  from a ladder, and `band-limit=ladder+default_band 20.00%` when only some
+  previous closes sat above every finite rung. Naming a partly ladder-checked
+  audit after its fallback would discredit findings that are sound. An
   `AL001` fired from that fallback carries `band_source=default_band` plus
   a `fix=` hint. A report stays unchanged when every previous close is
   covered by a ladder rung, including a catch-all `None` last rung such as
