@@ -12,4 +12,7 @@ htmlcov/
 .venv/
 venv/
 adjlint-report.md
+# Written by `tools/check_readme_contract.py` runs; the JSON half was missing, so
+# reproducing the contract check left a stray file one `git add -A` from a commit.
+adjlint-report.json
 .DS_Store
