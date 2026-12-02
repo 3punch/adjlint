@@ -260,12 +260,15 @@ those encodings are not encoded again). `file` and `title` also encode `:` as
 `%3A` and `,` as `%2C`. The runner decodes them before the annotation is
 shown, so a raw log shows `%25` where the Checks tab shows `%`.
 
-A Markdown report is still what you upload when you want a file on the run:
+A Markdown report is still what you upload when you want a file on the run.
+The upload runs unless the job was cancelled, so the file is kept when the
+audit exits 1, and that failure stays on the audit step:
 
 ```yaml
 - name: Keep the report
   run: adjlint audit -p prices.csv -a actions.csv --format md --output adjlint-report.md
 - uses: actions/upload-artifact@v4
+  if: ${{ !cancelled() }}
   with:
     name: adjlint-report
     path: adjlint-report.md
