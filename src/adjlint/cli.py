@@ -7,7 +7,14 @@ import itertools
 import sys
 from decimal import Decimal, InvalidOperation
 
-from .io import DataError, load_actions, load_adjusted, load_calendar, load_prices
+from .io import (
+    DATE_CALENDARS,
+    DataError,
+    load_actions,
+    load_adjusted,
+    load_calendar,
+    load_prices,
+)
 from .market import MarketProfile, ProfileError, TradingCalendar, get_profile, load_profile
 from .model import Severity
 from .report import FORMATS, render
@@ -74,6 +81,14 @@ def _parser() -> argparse.ArgumentParser:
         "--delimiter",
         help="CSV delimiter for all inputs (default: sniffed, falling back to ',')",
     )
+    run.add_argument(
+        "--dates",
+        choices=DATE_CALENDARS,
+        default="gregorian",
+        help="calendar for date columns (default: gregorian). 'jalaali' reads "
+        "1390/05/11 as Persian; it is never guessed, because that string is a "
+        "legal Gregorian date too. Timestamps are refused in jalaali mode.",
+    )
     run.add_argument("--tolerance", type=_decimal, default=Decimal("0.005"))
     run.add_argument("--outlier-z", type=_decimal, default=Decimal("8"), dest="outlier_z")
     run.add_argument("--outlier-min", type=int, default=20, dest="outlier_min_samples")
@@ -136,9 +151,23 @@ def _cmd_profiles() -> int:
 
 def _series(args, profile: MarketProfile):
     timezone = args.timezone or profile.timezone
-    prices = load_prices(args.prices, timezone=timezone, delimiter=args.delimiter)
-    actions = load_actions(args.actions, delimiter=args.delimiter) if args.actions else []
-    adjusted = load_adjusted(args.adjusted, delimiter=args.delimiter) if args.adjusted else {}
+    # Every date-bearing input moves together.  Switching only the prices feed
+    # would leave corporate actions and the session calendar read as Gregorian
+    # against Jalaali bars, which is a worse corruption than the one the flag
+    # exists to avoid.
+    prices = load_prices(
+        args.prices, timezone=timezone, delimiter=args.delimiter, calendar=args.dates
+    )
+    actions = (
+        load_actions(args.actions, delimiter=args.delimiter, calendar=args.dates)
+        if args.actions
+        else []
+    )
+    adjusted = (
+        load_adjusted(args.adjusted, delimiter=args.delimiter, calendar=args.dates)
+        if args.adjusted
+        else {}
+    )
 
     if args.symbol:
         wanted = {s.strip() for s in args.symbol.split(",") if s.strip()}
@@ -220,7 +249,8 @@ def main(argv: list[str] | None = None) -> int:
         profile = load_profile(args.profile_file) if args.profile_file else get_profile(args.profile)
         calendar = (
             TradingCalendar.from_dates(
-                load_calendar(args.calendar, delimiter=args.delimiter), name=args.calendar
+                load_calendar(args.calendar, delimiter=args.delimiter, calendar=args.dates),
+                name=args.calendar,
             )
             if args.calendar
             else TradingCalendar.from_profile(profile)
@@ -255,6 +285,13 @@ def main(argv: list[str] | None = None) -> int:
         # ladder breach is not dismissed as guesswork.
         label = "ladder+default_band" if fallback == "mixed" else "default_band"
         meta["band-limit"] = f"{label} {profile.default_band * 100:.2f}%"
+    if args.dates != "gregorian":
+        # A mis-set --dates does not fail, it relocates: declaring a Gregorian
+        # feed as Jalaali yields sessions in the 2600s and a report full of
+        # confident findings.  Naming the calendar in the summary line is what
+        # makes that visible without parsing a single finding, and it stays out
+        # of the default output so the pinned README report is unchanged.
+        meta["dates"] = args.dates
     text = render(findings, args.format, meta, source_file=args.source_file)
     if args.output:
         with open(args.output, "w", encoding="utf-8", newline="\n") as handle:

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import IO
 from zoneinfo import ZoneInfo
 
+from .jalaali import InvalidJalaaliDate, JalaaliRangeError, from_jalaali
 from .model import ActionKind, Bar, CorporateAction
 
 __all__ = [
@@ -113,13 +114,34 @@ def resolve_zone(name: str):
         ) from None
 
 
-def parse_date(text, timezone: str | None = None) -> _date:
+DATE_CALENDARS = ("gregorian", "jalaali")
+
+
+def parse_date(text, timezone: str | None = None, calendar: str = "gregorian") -> _date:
     """Floor a date or timestamp to its *session*, in the market's timezone.
 
     A feed stamped in UTC read as local time shifts every corporate action by a
     day roughly a third of the time.  Pass the market timezone and the
     conversion happens before the date is taken.
+
+    ``calendar="jalaali"`` reads the numeric year/month/day the patterns find as
+    Persian rather than Christian, through :mod:`adjlint.jalaali`.  It is opt-in
+    and never inferred, because ``1390/05/11`` is a legal date in both systems
+    and guessing relocates every session by roughly 621 years while still
+    reporting success.  Timestamps are refused in that mode on purpose: flooring
+    an instant to a session is defined against a Gregorian instant, and
+    reconstructing one from Jalaali fields to then discard them is a second
+    guess layered on the first.
     """
+    if calendar not in DATE_CALENDARS:
+        raise DataError(f"unknown calendar {calendar!r}; expected one of {', '.join(DATE_CALENDARS)}")
+    if calendar == "jalaali":
+        if not isinstance(text, str):
+            raise DataError(
+                f"jalaali dates must arrive as text, got {text!r}; a Python date object "
+                "is already Gregorian"
+            )
+        return _jalaali_session(text)
     if isinstance(text, datetime):
         moment = text
     elif isinstance(text, _date):
@@ -147,6 +169,41 @@ def parse_date(text, timezone: str | None = None) -> _date:
     if timezone and moment.tzinfo is not None:
         moment = moment.astimezone(resolve_zone(timezone))
     return moment.date()
+
+
+def _jalaali_session(text: str) -> _date:
+    """Read one date cell as Jalaali and return the Gregorian day it names."""
+    raw = str(text).strip(WS).translate(DIGIT_ALIASES)
+    if raw in ("", "-", "--"):
+        raise DataError(f"empty date cell: {text!r}")
+    body = raw.replace("T", " ")
+    head, _, tail = body.partition(" ")
+    # No accepted date pattern contains a colon, so one here can only come from
+    # a clock or an offset. Truncating it instead would look like it worked while
+    # silently answering a different question: flooring an instant to a session is
+    # defined against a Gregorian instant, and rebuilding one from Jalaali fields
+    # only to discard them is a second guess layered on the first. Anything else
+    # with a trailing word falls through to the unrecognised-date error below.
+    if ":" in body or (tail and tail.isdigit()):
+        raise DataError(
+            f"jalaali mode reads a plain date such as 1390/05/11; {text!r} carries a "
+            "time or offset, and flooring a timestamp to a session is a Gregorian notion"
+        )
+    for pattern in _DATE_PATTERNS:
+        try:
+            fields = datetime.strptime(head, pattern)
+        except ValueError:
+            continue
+        try:
+            return from_jalaali(fields.year, fields.month, fields.day)
+        except JalaaliRangeError as exc:
+            raise DataError(f"{text!r} looks Jalaali but {exc}") from None
+        except InvalidJalaaliDate as exc:
+            raise DataError(f"{text!r} is not a Jalaali date: {exc}") from None
+    raise DataError(
+        f"unrecognised Jalaali date {text!r}; expected a plain date such as 1390/05/11"
+    )
+
 
 
 def _header_key(name: str) -> str:
@@ -323,7 +380,10 @@ SYMBOL_COLUMNS = ("symbol", "ticker", "instrument", "code", "tinicode", "symbol_
 
 
 def load_prices(
-    source, timezone: str | None = None, delimiter: str | None = None
+    source,
+    timezone: str | None = None,
+    delimiter: str | None = None,
+    calendar: str = "gregorian",
 ) -> dict[str, list[Bar]]:
     """Read a bar CSV into ``{symbol: [Bar, ...]}``, preserving file order.
 
@@ -343,7 +403,7 @@ def load_prices(
         symbol = (_pick(row, SYMBOL_COLUMNS) or "*").strip(WS).translate(DIGIT_ALIASES)
         out[symbol].append(
             Bar(
-                date=parse_date(raw_date, timezone),
+                date=parse_date(raw_date, timezone, calendar),
                 close=close,
                 open=parse_decimal(_pick(row, OPEN_COLUMNS), field="open", row=index),
                 high=parse_decimal(_pick(row, HIGH_COLUMNS), field="high", row=index),
@@ -384,7 +444,9 @@ KIND_ALIASES = {
 }
 
 
-def load_actions(source, delimiter: str | None = None) -> list[CorporateAction]:
+def load_actions(
+    source, delimiter: str | None = None, calendar: str = "gregorian"
+) -> list[CorporateAction]:
     """Read a corporate-action CSV.  Unknown kinds raise instead of being skipped."""
     rows, label = _rows(source, delimiter, (KIND_COLUMNS, EFFECTIVE_COLUMNS))
     actions: list[CorporateAction] = []
@@ -403,7 +465,7 @@ def load_actions(source, delimiter: str | None = None) -> list[CorporateAction]:
             action = CorporateAction(
                 symbol=(_pick(row, SYMBOL_COLUMNS) or "*").strip(WS),
                 kind=ActionKind(kind),
-                effective_date=parse_date(raw_day),
+                effective_date=parse_date(raw_day, calendar=calendar),
                 **{
                     field: parse_decimal(_pick(row, columns), field=field, row=index)
                     for field, columns in _ACTION_FIELDS.items()
@@ -419,7 +481,9 @@ def load_actions(source, delimiter: str | None = None) -> list[CorporateAction]:
 ADJUSTED_COLUMNS = ("adjusted_close", "adj_close", "adjusted", "close")
 
 
-def load_adjusted(source, delimiter: str | None = None) -> dict[str, list[tuple[_date, Decimal]]]:
+def load_adjusted(
+    source, delimiter: str | None = None, calendar: str = "gregorian"
+) -> dict[str, list[tuple[_date, Decimal]]]:
     """Vendor adjusted closes, for the AL007 cross-check."""
     rows, label = _rows(source, delimiter, (DATE_COLUMNS, ADJUSTED_COLUMNS))
     out: dict[str, list[tuple[_date, Decimal]]] = defaultdict(list)
@@ -428,11 +492,12 @@ def load_adjusted(source, delimiter: str | None = None) -> dict[str, list[tuple[
         value = parse_decimal(_pick(row, ADJUSTED_COLUMNS), field="adjusted_close", row=index)
         if raw_date is None or value is None:
             raise DataError(f"{label}:{index}: adjusted series needs a date and a price")
-        out[(_pick(row, SYMBOL_COLUMNS) or "*").strip(WS)].append((parse_date(raw_date), value))
+        day = parse_date(raw_date, calendar=calendar)
+        out[(_pick(row, SYMBOL_COLUMNS) or "*").strip(WS)].append((day, value))
     return dict(out)
 
 
-def load_calendar(source, delimiter: str | None = None) -> tuple[_date, ...]:
+def load_calendar(source, delimiter: str | None = None, calendar: str = "gregorian") -> tuple[_date, ...]:
     """One session per line, in a ``date`` column or a bare first column."""
     # No required groups on purpose: a session list is often a single unnamed
     # column, which no separator can be inferred from and none needs to be.
@@ -442,5 +507,5 @@ def load_calendar(source, delimiter: str | None = None) -> tuple[_date, ...]:
         raw = _pick(row, DATE_COLUMNS) or (next(iter(row.values()), None) if row else None)
         if raw is None:
             raise DataError(f"{label}:{index}: no date column")
-        sessions.append(parse_date(raw))
+        sessions.append(parse_date(raw, calendar=calendar))
     return tuple(sessions)
