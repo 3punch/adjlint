@@ -2,10 +2,13 @@
 
 from datetime import date, timedelta
 from decimal import Decimal
+from io import StringIO
+from pathlib import Path
 
 import pytest
 
 from adjlint import (
+    RULES,
     ActionKind,
     AuditConfig,
     CorporateAction,
@@ -13,9 +16,17 @@ from adjlint import (
     ProfileError,
     Severity,
     SymbolSeries,
+    TradingCalendar,
     audit,
+    get_profile,
+    load_actions,
+    load_adjusted,
+    load_calendar,
+    load_prices,
 )
 from conftest import WEEK, at, bar, by_code, codes
+
+ROOT = Path(__file__).resolve().parent.parent
 
 FLAT_5 = MarketProfile(name="test", weekend_days=(5, 6), default_band=Decimal("0.05"))
 
@@ -285,4 +296,110 @@ def test_a_malformed_ladder_is_rejected():
     )
     with pytest.raises(ProfileError, match="must ascend"):
         broken.validate()
+
+
+# --------------------------------------------------------------------------- #
+# rule contracts (`adjlint explain`)
+# --------------------------------------------------------------------------- #
+
+
+def test_the_registry_has_no_detail_gaps():
+    """Every rule carries a contract, so a future rule cannot skip it."""
+    gaps = [code for code, rule in RULES.items() if not rule.detail.strip()]
+    assert RULES and not gaps, f"rules missing detail: {gaps}"
+
+
+def _parse_example(detail: str) -> dict[str, str]:
+    """Pull the ``example:`` block out of a rule contract.
+
+    Labels sit at two-space indent (``profile:``, ``prices:``, ``actions:``,
+    ``adjusted:``, ``calendar:``). CSV lines under a label are the listing.
+    """
+    try:
+        example = detail.split("example:\n", 1)[1].split("\nsuppress:", 1)[0]
+    except IndexError:
+        raise AssertionError(f"detail is missing an example or suppress block:\n{detail}") from None
+    labels = ("profile", "prices", "actions", "adjusted", "calendar")
+    sections: dict[str, list[str]] = {}
+    current: str | None = None
+    for raw in example.splitlines():
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        label = next(
+            (name for name in labels if stripped == f"{name}:" or stripped.startswith(f"{name}: ")),
+            None,
+        )
+        if label is not None and indent <= 2:
+            sections[label] = []
+            rest = stripped.split(":", 1)[1].strip()
+            if rest:
+                sections[label].append(rest)
+            current = label
+            continue
+        if current is None:
+            raise AssertionError(f"orphan line in example: {raw!r}")
+        sections[current].append(stripped)
+    return {key: "\n".join(lines) for key, lines in sections.items()}
+
+
+def _audit_example(detail: str):
+    spec = _parse_example(detail)
+    assert spec.get("profile"), "example needs a profile"
+    assert spec.get("prices", "").strip(), "example needs a prices CSV"
+    prices = load_prices(StringIO(spec["prices"]))
+    actions = load_actions(StringIO(spec["actions"])) if spec.get("actions") else []
+    adjusted = load_adjusted(StringIO(spec["adjusted"])) if spec.get("adjusted") else {}
+    calendar = None
+    if spec.get("calendar"):
+        calendar = TradingCalendar.from_dates(load_calendar(StringIO(spec["calendar"])), name="example")
+    profile = get_profile(spec["profile"])
+    findings = []
+    for symbol, bars in sorted(prices.items()):
+        own = [item for item in actions if item.symbol in (symbol, "*")]
+        vendor = (adjusted.get(symbol) or adjusted.get("*")) if adjusted else None
+        findings.extend(
+            audit(SymbolSeries.of(symbol, bars, own, vendor), profile=profile, calendar=calendar)
+        )
+    return findings
+
+
+def _data_rows(csv_text: str) -> list[str]:
+    lines = [line.strip() for line in csv_text.splitlines() if line.strip()]
+    return lines[1:]
+
+
+def test_every_detail_example_really_triggers_its_rule():
+    for code, rule in RULES.items():
+        detail = rule.detail
+        assert detail.startswith("assumption:"), code
+        assert "\nformula:" in f"\n{detail}", code
+        assert f"\nsuppress: adjlint audit --disable {code}" in detail, code
+        triggered = {finding.code for finding in _audit_example(detail)}
+        assert code in triggered, f"{code} example did not fire; got {sorted(triggered)}"
+
+
+def test_rules_the_shipped_example_trips_quote_its_rows():
+    """Rules the committed examples trip must show those rows, not a paraphrase."""
+    prices_path = ROOT / "examples" / "prices.csv"
+    actions_path = ROOT / "examples" / "actions.csv"
+    price_lines = set(prices_path.read_text(encoding="utf-8").splitlines())
+    action_lines = set(actions_path.read_text(encoding="utf-8").splitlines())
+    prices = load_prices(prices_path)
+    actions = load_actions(actions_path)
+    profile = get_profile("tse")
+    fired: set[str] = set()
+    for symbol, bars in prices.items():
+        own = [item for item in actions if item.symbol in (symbol, "*")]
+        fired.update(finding.code for finding in audit(SymbolSeries.of(symbol, bars, own), profile=profile))
+    assert fired == {"AL001", "AL002", "AL003"}
+    for code in sorted(fired):
+        spec = _parse_example(RULES[code].detail)
+        rows = _data_rows(spec.get("prices", ""))
+        assert rows, code
+        for row in rows:
+            assert row in price_lines, f"{code} price row is not from examples/prices.csv: {row}"
+        for row in _data_rows(spec.get("actions", "")):
+            assert row in action_lines, f"{code} action row is not from examples/actions.csv: {row}"
 

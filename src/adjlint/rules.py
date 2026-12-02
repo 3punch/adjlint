@@ -8,10 +8,11 @@ with no I/O, no network and no plugin host.
 from __future__ import annotations
 
 import itertools
+import textwrap
 from bisect import bisect_left
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from .adjust import ResolvedAction, adjusted_series, resolve_actions
@@ -123,19 +124,88 @@ class Rule:
     name: str
     summary: str
     default_severity: Severity
+    #: Contract ``adjlint explain`` prints: assumption, formula, example, suppress.
+    detail: str = ""
 
 
 RULES: dict[str, Rule] = {}
 _REGISTRY: list[tuple[str, Callable[[AuditContext], Iterable[Finding]]]] = []
 
 
-def rule(code: str, name: str, summary: str, severity: Severity):
+def rule(code: str, name: str, summary: str, severity: Severity, *, detail: str):
+    """Register a rule. ``detail`` is the contract ``adjlint explain`` prints."""
+    text = detail.strip("\n")
+    if not text.strip():
+        raise ValueError(f"{code}: detail must be non-empty")
+
     def decorate(func):
-        RULES[code] = Rule(code, name, summary, severity)
+        RULES[code] = Rule(code, name, summary, severity, text)
         _REGISTRY.append((code, func))
         return func
 
     return decorate
+
+
+def _csv(text: str) -> str:
+    return "\n".join(f"    {line}" for line in text.strip().splitlines())
+
+
+def _listing(
+    profile: str,
+    prices: str,
+    actions: str = "",
+    adjusted: str = "",
+    calendar: str = "",
+) -> str:
+    """Indented example block: profile plus the CSVs that trigger the rule."""
+    lines = [f"  profile: {profile}", "  prices:", _csv(prices)]
+    if actions.strip():
+        lines.extend(("  actions:", _csv(actions)))
+    if adjusted.strip():
+        lines.extend(("  adjusted:", _csv(adjusted)))
+    if calendar.strip():
+        lines.extend(("  calendar:", _csv(calendar)))
+    return "\n".join(lines)
+
+
+def _field(label: str, text: str, width: int = 96) -> str:
+    return textwrap.fill(
+        " ".join(text.split()),
+        width=width,
+        initial_indent=f"{label}: ",
+        subsequent_indent="  ",
+    )
+
+
+def _contract(code: str, assumption: str, formula: str, example: str) -> str:
+    return "\n".join(
+        (
+            _field("assumption", assumption),
+            _field("formula", formula),
+            "example:",
+            example.rstrip(),
+            f"suppress: adjlint audit --disable {code}",
+        )
+    )
+
+
+def _outlier_prices() -> str:
+    """Twenty-one Mon-Fri closes, quiet until the last bar.
+
+    Twenty returns is ``outlier_min_samples``, so this is the shortest series
+    the default threshold will judge. The jump matches the AL005 test.
+    """
+    days: list[date] = []
+    cursor = date(2026, 3, 2)
+    while len(days) < 21:
+        if cursor.weekday() < 5:
+            days.append(cursor)
+        cursor += timedelta(days=1)
+    closes = [1000 + index for index in range(21)]
+    closes[-1] = 1523
+    rows = ["symbol,date,close"]
+    rows.extend(f"TST,{day.isoformat()},{close}" for day, close in zip(days, closes, strict=True))
+    return "\n".join(rows)
 
 
 def _ordered(ctx: AuditContext) -> list[Bar]:
@@ -170,7 +240,27 @@ def _fmt(value) -> str:
 # --------------------------------------------------------------------------- #
 
 
-@rule("AL001", "band-limit-breach", "Daily move exceeds the price band with no booked event.", Severity.ERROR)
+@rule(
+    "AL001",
+    "band-limit-breach",
+    "Daily move exceeds the price band with no booked event.",
+    Severity.ERROR,
+    detail=_contract(
+        "AL001",
+        "The session close is further from the event-adjusted previous close than the "
+        "profile price band, by more than tolerance. The rows are 2026-06-15 and "
+        "2026-06-16 of examples/prices.csv. The generic 20% band stays quiet; the tse "
+        "band fires.",
+        "base = prev_close * product(usable factors on the session); "
+        "move = close / base - 1; fires when abs(move) - band > tolerance.",
+        _listing(
+            "tse",
+            "symbol,date,open,high,low,close,volume\n"
+            "WEBM,2026-06-15,820,834,819,830,921000\n"
+            "WEBM,2026-06-16,948,961,944,952,2455000",
+        ),
+    ),
+)
 def _r_band_limit(ctx: AuditContext) -> Iterator[Finding]:
     grouped = ctx.effective_on
     for previous, bar in _pairs(ctx):
@@ -194,7 +284,31 @@ def _r_band_limit(ctx: AuditContext) -> Iterator[Finding]:
             )
 
 
-@rule("AL002", "action-not-applied", "A booked event never shows up in the price series.", Severity.ERROR)
+@rule(
+    "AL002",
+    "action-not-applied",
+    "A booked event never shows up in the price series.",
+    Severity.ERROR,
+    detail=_contract(
+        "AL002",
+        "A usable booked event implies a reference-price reset larger than tolerance, "
+        "but the session open (the close, when open is absent) moved by at most a "
+        "quarter of that reset, so the event never showed up in the series. The rows "
+        "are 2026-06-17 and 2026-06-18 of examples/prices.csv and the 2026-06-18 "
+        "dividend in examples/actions.csv.",
+        "expected = product(usable factors) - 1; observed = price / prev_close - 1; "
+        "fires when abs(expected) > tolerance and abs(observed) <= abs(expected) / 4.",
+        _listing(
+            "tse",
+            "symbol,date,open,high,low,close,volume\n"
+            "WEBM,2026-06-17,950,956,941,945,1130000\n"
+            "WEBM,2026-06-18,944,951,941,944,905000",
+            "symbol,kind,effective_date,cash_per_share,bonus_ratio,subscription_price,"
+            "subscription_ratio,previous_close\n"
+            "WEBM,dividend,2026-06-18,20,,,,",
+        ),
+    ),
+)
 def _r_action_not_applied(ctx: AuditContext) -> Iterator[Finding]:
     tolerance = ctx.config.tolerance
     for previous, bar in _pairs(ctx):
@@ -223,6 +337,24 @@ def _r_action_not_applied(ctx: AuditContext) -> Iterator[Finding]:
     "unclassified-gap",
     "Event on record but no reference price -- labelled, never imputed.",
     Severity.WARNING,
+    detail=_contract(
+        "AL003",
+        "An event with no derivable reference price is labelled for a human and never "
+        "given an invented factor. The series has no close before the effective date "
+        "and the action declares no previous_close. The row is 2026-06-01 of "
+        "examples/prices.csv and the dividend of that date in examples/actions.csv.",
+        "previous = the close before the effective date, else the declared "
+        "previous_close; fires when that previous is missing or not positive, or the "
+        "reference price cannot be computed.",
+        _listing(
+            "tse",
+            "symbol,date,open,high,low,close,volume\n"
+            "WEBM,2026-06-01,1170,1185,1168,1180,412000",
+            "symbol,kind,effective_date,cash_per_share,bonus_ratio,subscription_price,"
+            "subscription_ratio,previous_close\n"
+            "WEBM,dividend,2026-06-01,30,,,,",
+        ),
+    ),
 )
 def _r_unclassified_gap(ctx: AuditContext) -> Iterator[Finding]:
     for item in ctx.resolved:
@@ -240,7 +372,27 @@ def _r_unclassified_gap(ctx: AuditContext) -> Iterator[Finding]:
         )
 
 
-@rule("AL004", "duplicate-event", "The same corporate event booked twice on one date.", Severity.ERROR)
+@rule(
+    "AL004",
+    "duplicate-event",
+    "The same corporate event booked twice on one date.",
+    Severity.ERROR,
+    detail=_contract(
+        "AL004",
+        "Two corporate events share one effective date. Identical economic terms are "
+        "an error, because the adjustment factor would be applied twice; distinct "
+        "terms on one date are a warning.",
+        "group actions by effective_date; one group of identical terms fires at "
+        "error, a group of distinct terms fires at warning.",
+        _listing(
+            "generic",
+            "symbol,date,close\nTST,2026-03-02,1000\nTST,2026-03-03,665",
+            "symbol,kind,effective_date,bonus_ratio\n"
+            "TST,bonus,2026-03-03,0.5\n"
+            "TST,bonus,2026-03-03,0.5",
+        ),
+    ),
+)
 def _r_duplicate_event(ctx: AuditContext) -> Iterator[Finding]:
     grouped: dict[date, list[CorporateAction]] = {}
     for action in ctx.actions:
@@ -267,7 +419,23 @@ def _r_duplicate_event(ctx: AuditContext) -> Iterator[Finding]:
             )
 
 
-@rule("AL005", "outlier-return", "Robust (median/MAD) outlier among quiet daily returns.", Severity.WARNING)
+@rule(
+    "AL005",
+    "outlier-return",
+    "Robust (median/MAD) outlier among quiet daily returns.",
+    Severity.WARNING,
+    detail=_contract(
+        "AL005",
+        "Among sessions with no usable booked event, a daily return whose robust "
+        "z-score is past outlier_z is an outlier. The rule stays quiet until there "
+        "are outlier_min_samples such sessions and the MAD is positive. The listing "
+        "is twenty-one Mon-Fri closes, quiet until the last bar: the default "
+        "outlier_min_samples is 20 returns, so this is the shortest series it will judge.",
+        "z = 0.6745 * (return - median) / MAD over quiet daily returns; "
+        "fires when abs(z) > outlier_z.",
+        _listing("generic", _outlier_prices()),
+    ),
+)
 def _r_outlier_return(ctx: AuditContext) -> Iterator[Finding]:
     grouped = ctx.effective_on
     pairs = [
@@ -296,7 +464,31 @@ def _r_outlier_return(ctx: AuditContext) -> Iterator[Finding]:
             )
 
 
-@rule("AL006", "calendar-misalignment", "Bars duplicated, unsorted, off-calendar, or sessions missing.", Severity.ERROR)
+@rule(
+    "AL006",
+    "calendar-misalignment",
+    "Bars duplicated, unsorted, off-calendar, or sessions missing.",
+    Severity.ERROR,
+    detail=_contract(
+        "AL006",
+        "Bars must be one per session, monotonic in date, and fall on a session of "
+        "the active calendar. When the calendar is an explicit session list, a "
+        "listed session with no bar is also reported, as a warning, but only "
+        "between the first and last observed bar dates. Leading sessions before "
+        "the first bar and trailing sessions after the last bar are not reported. "
+        "An explicit calendar of 2026-03-02 through 2026-03-04 with bars starting "
+        "on 2026-03-03 does not report 2026-03-02, because missing_sessions(seen) "
+        "checks only that window. The listing is two bars on one date.",
+        "a repeated date fires at error; bars that are not date-sorted fire at "
+        "error; a bar on a non-session fires at error; an explicit calendar's "
+        "missing sessions fire at warning only between the first and last observed "
+        "bar dates (no leading or trailing sessions).",
+        _listing(
+            "generic",
+            "symbol,date,close\nTST,2026-03-02,1000\nTST,2026-03-02,1002",
+        ),
+    ),
+)
 def _r_calendar(ctx: AuditContext) -> Iterator[Finding]:
     seen: set[date] = set()
     for bar in ctx.bars:
@@ -330,7 +522,25 @@ def _r_calendar(ctx: AuditContext) -> Iterator[Finding]:
             )
 
 
-@rule("AL007", "adjustment-mismatch", "Vendor adjusted closes disagree with recomputed ones.", Severity.ERROR)
+@rule(
+    "AL007",
+    "adjustment-mismatch",
+    "Vendor adjusted closes disagree with recomputed ones.",
+    Severity.ERROR,
+    detail=_contract(
+        "AL007",
+        "A supplied vendor adjusted close should match the close multiplied by the "
+        "product of later adjustment factors, within tolerance. With no vendor "
+        "series the rule does not run.",
+        "drift = supplied / (close * cumulative factor of later events) - 1; "
+        "fires when abs(drift) > tolerance.",
+        _listing(
+            "generic",
+            "symbol,date,close\nTST,2026-03-02,1000\nTST,2026-03-03,1005",
+            adjusted="symbol,date,adjusted_close\nTST,2026-03-02,900\nTST,2026-03-03,1005",
+        ),
+    ),
+)
 def _r_adjustment_mismatch(ctx: AuditContext) -> Iterator[Finding]:
     if not ctx.vendor_adjusted:
         return
@@ -351,7 +561,30 @@ def _r_adjustment_mismatch(ctx: AuditContext) -> Iterator[Finding]:
             )
 
 
-@rule("AL008", "ohlc-inconsistency", "Non-positive prices, inverted ranges, negative volume.", Severity.ERROR)
+@rule(
+    "AL008",
+    "ohlc-inconsistency",
+    "Non-positive prices, inverted ranges, negative volume.",
+    Severity.ERROR,
+    detail=_contract(
+        "AL008",
+        "Each present price is positive, and volume is not negative; those checks "
+        "are separate from range containment and run on whatever fields are "
+        "present. High is at least low when both are present. Range containment, "
+        "that the high-low range contains the open and the close, runs only when "
+        "Bar.has_ohlc is true (open, high, and low are all present). A bar with "
+        "open=100, high=90, close=100 and no low does not fire the range check, "
+        "because has_ohlc is false.",
+        "positivity fires when a present open, high, low, or close is <= 0; "
+        "volume fires when volume < 0; high < low fires when both are present; "
+        "range containment fires only when Bar.has_ohlc and (high < max(open, close) "
+        "or low > min(open, close)).",
+        _listing(
+            "generic",
+            "symbol,date,open,high,low,close\nTST,2026-03-02,1000,990,1010,1000",
+        ),
+    ),
+)
 def _r_ohlc(ctx: AuditContext) -> Iterator[Finding]:
     for bar in ctx.bars:
         named = {"close": bar.close, "open": bar.open, "high": bar.high, "low": bar.low}
@@ -387,6 +620,21 @@ def _r_ohlc(ctx: AuditContext) -> Iterator[Finding]:
     "frozen-price-streak",
     "Identical closes across many sessions -- feed stopped updating.",
     Severity.WARNING,
+    detail=_contract(
+        "AL009",
+        "The same close printed for at least stale_streak sessions means the feed "
+        "stopped updating. The default streak is 5, so five identical closes are enough.",
+        "a run of identical closes whose length is >= stale_streak.",
+        _listing(
+            "generic",
+            "symbol,date,close\n"
+            "TST,2026-03-02,1000\n"
+            "TST,2026-03-03,1000\n"
+            "TST,2026-03-04,1000\n"
+            "TST,2026-03-05,1000\n"
+            "TST,2026-03-06,1000",
+        ),
+    ),
 )
 def _r_frozen(ctx: AuditContext) -> Iterator[Finding]:
     ordered = _ordered(ctx)
@@ -411,7 +659,25 @@ def _r_frozen(ctx: AuditContext) -> Iterator[Finding]:
         run_start = index
 
 
-@rule("AL010", "base-price-disagreement", "Declared base price disagrees with the series close.", Severity.WARNING)
+@rule(
+    "AL010",
+    "base-price-disagreement",
+    "Declared base price disagrees with the series close.",
+    Severity.WARNING,
+    detail=_contract(
+        "AL010",
+        "A declared previous_close should agree with the series close of the session "
+        "before the effective date, within tolerance. A large gap is usually the "
+        "wrong ex-date. The check is skipped when the series has no earlier close.",
+        "drift = declared / series_close - 1; fires when abs(drift) > tolerance.",
+        _listing(
+            "generic",
+            "symbol,date,close\nTST,2026-03-02,1000\nTST,2026-03-03,665",
+            "symbol,kind,effective_date,bonus_ratio,previous_close\n"
+            "TST,bonus,2026-03-03,0.5,2000",
+        ),
+    ),
+)
 def _r_base_disagreement(ctx: AuditContext) -> Iterator[Finding]:
     ordered = _ordered(ctx)
     dates = [b.date for b in ordered]

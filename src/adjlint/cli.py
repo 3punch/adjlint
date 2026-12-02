@@ -89,6 +89,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--output", "-o", help="write the report here instead of stdout")
 
     sub.add_parser("rules", help="print the rule catalog")
+    explain = sub.add_parser("explain", help="print one rule's contract and a worked example")
+    explain.add_argument("code", metavar="CODE", help="rule code, for example AL002")
     sub.add_parser("profiles", help="print the bundled market profiles as JSON")
     return root
 
@@ -105,6 +107,20 @@ def _cmd_rules() -> int:
     for item in RULES.values():
         print(f"{item.code:<{width}}  {item.default_severity.value:<{sev}}  {item.name}")
         print(f"{'':<{width}}  {' ' * sev}  {item.summary}")
+    return EXIT_CLEAN
+
+
+def _cmd_explain(code: str) -> int:
+    key = code.strip().upper()
+    item = RULES.get(key)
+    if item is None:
+        known = ", ".join(RULES)
+        print(f"adjlint: unknown rule {code!r}; known codes: {known}", file=sys.stderr)
+        return EXIT_USAGE
+    print(f"{item.code}  {item.default_severity.value}  {item.name}")
+    print(item.summary)
+    print()
+    print(item.detail.rstrip())
     return EXIT_CLEAN
 
 
@@ -159,6 +175,8 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "rules":
         return _cmd_rules()
+    if args.command == "explain":
+        return _cmd_explain(args.code)
     if args.command == "profiles":
         return _cmd_profiles()
     if args.command != "audit":
