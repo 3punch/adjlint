@@ -305,6 +305,7 @@ adjlint audit -p prices.csv --calendar sessions-2026.csv
 | `--fail-on` | `error` | `error`, `warning`, `info` or `never` |
 | `--source-file` | omitted | Path recorded on `--format github` annotations |
 | `--delimiter` | sniffed | Field separator for **every** input at once (`,`, `;` or tab); force one for exports detection cannot settle |
+| `--dates` | `gregorian` | Calendar for date columns on **every** input: `gregorian` or `jalaali`. Never guessed |
 
 Exchange and broker exports often arrive semicolon- or tab-separated. The
 delimiter is sniffed from the first lines of each file, then checked against the
@@ -316,6 +317,30 @@ so it only helps when all of them share that separator -- convert a mixed set to
 one delimiter first. When detection cannot settle on any candidate, the
 `ambiguous delimiter` error prints the header it parsed; other failures report
 the missing column instead, because a missing column is not a delimiter problem.
+
+### Jalaali dates
+
+`--dates jalaali` reads every date column as Persian, so `1403/01/01` becomes
+2024-03-20. It covers prices, corporate actions, adjusted closes and a `--calendar`
+file together, because a run that read Jalaali bars against Gregorian actions
+would be a worse corruption than the one the flag avoids.
+
+It is never guessed. `1390-05-11` is a valid date in **both** calendars, and
+without the flag it is read as Gregorian year 1390 -- today that parses
+successfully and flows through the whole report. There is no probe that can tell
+the two feeds apart, so guessing would relocate every session by about 621 years
+while still reporting success. When the flag is on, the summary line says so
+(`dates=jalaali`): a mis-set `--dates` does not fail, it moves, and a Jalaali
+feed declared as Gregorian looks merely old rather than wrong.
+
+Timestamps are refused in Jalaali mode. Flooring an instant to a session is
+defined against a Gregorian instant, and a cell like `1403-01-01T22:30:00+03:30`
+would otherwise have its time discarded in silence.
+
+The conversion is Borkowski's table, standard library only. It agrees with the
+calendar in `Intl`/ICU on every date from 1800-01-01 to **2124-03-19** and
+diverges by a day after that, so results in the far future are not comparable
+across implementations; ordinary market data is nowhere near the boundary.
 
 ## CI
 

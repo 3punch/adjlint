@@ -43,7 +43,10 @@ def counts(findings) -> dict[str, int]:
 def _meta_line(meta: dict | None, sep: str = " | ") -> str:
     meta = meta or {}
     parts = [f"adjlint {meta.get('version', VERSION)}"]
-    for key in ("profile", "calendar", "symbols", "bars", "events", "band-limit"):
+    # Keyed explicitly rather than iterated, so the line stays stable and an
+    # unexpected meta entry cannot reorder a pinned report.  "dates" is set only
+    # when --dates is not the default, keeping the documented summary identical.
+    for key in ("profile", "calendar", "dates", "symbols", "bars", "events", "band-limit"):
         value = meta.get(key)
         if value is not None:
             parts.append(f"{key}={value}")

@@ -9,6 +9,13 @@ starts or stops firing silently is a breaking change for a CI gate.
 
 ### Added
 
+- `adjlint audit --dates jalaali` reads every date column as Persian, so
+  `1403/01/01` becomes 2024-03-20. It covers prices, corporate actions, adjusted
+  closes and `--calendar` together, is never auto-detected (the same string is a
+  legal date in both calendars), and names itself in the summary line as
+  `dates=jalaali`. Timestamps are refused rather than silently truncated. The
+  conversion is Borkowski's table in `adjlint.jalaali`, standard library only,
+  validated against ICU day by day over 1800-01-01..2300-12-31. Refs #5.
 - `--format github` prints one GitHub Actions workflow command per finding
   (`::error`, `::warning`, `::notice`) so a run annotates the file named by
   `--source-file`. `%`, CR and LF are percent-encoded in the message, and
