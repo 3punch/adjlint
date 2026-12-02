@@ -473,11 +473,16 @@ def _r_outlier_return(ctx: AuditContext) -> Iterator[Finding]:
         "AL006",
         "Bars must be one per session, monotonic in date, and fall on a session of "
         "the active calendar. When the calendar is an explicit session list, a "
-        "listed session with no bar is also reported, as a warning. The listing is "
-        "two bars on one date.",
+        "listed session with no bar is also reported, as a warning, but only "
+        "between the first and last observed bar dates. Leading sessions before "
+        "the first bar and trailing sessions after the last bar are not reported. "
+        "An explicit calendar of 2026-03-02 through 2026-03-04 with bars starting "
+        "on 2026-03-03 does not report 2026-03-02, because missing_sessions(seen) "
+        "checks only that window. The listing is two bars on one date.",
         "a repeated date fires at error; bars that are not date-sorted fire at "
         "error; a bar on a non-session fires at error; an explicit calendar's "
-        "missing sessions fire at warning.",
+        "missing sessions fire at warning only between the first and last observed "
+        "bar dates (no leading or trailing sessions).",
         _listing(
             "generic",
             "symbol,date,close\nTST,2026-03-02,1000\nTST,2026-03-02,1002",
@@ -563,10 +568,17 @@ def _r_adjustment_mismatch(ctx: AuditContext) -> Iterator[Finding]:
     Severity.ERROR,
     detail=_contract(
         "AL008",
-        "Prices are positive, high is at least low, the high-low range contains the "
-        "open and the close, and volume is not negative.",
-        "fires when any of open, high, low, close is <= 0, or high < low, or high < "
-        "max(open, close) or low > min(open, close), or volume < 0.",
+        "Each present price is positive, and volume is not negative; those checks "
+        "are separate from range containment and run on whatever fields are "
+        "present. High is at least low when both are present. Range containment, "
+        "that the high-low range contains the open and the close, runs only when "
+        "Bar.has_ohlc is true (open, high, and low are all present). A bar with "
+        "open=100, high=90, close=100 and no low does not fire the range check, "
+        "because has_ohlc is false.",
+        "positivity fires when a present open, high, low, or close is <= 0; "
+        "volume fires when volume < 0; high < low fires when both are present; "
+        "range containment fires only when Bar.has_ohlc and (high < max(open, close) "
+        "or low > min(open, close)).",
         _listing(
             "generic",
             "symbol,date,open,high,low,close\nTST,2026-03-02,1000,990,1010,1000",
