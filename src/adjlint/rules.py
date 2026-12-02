@@ -268,7 +268,7 @@ def _r_band_limit(ctx: AuditContext) -> Iterator[Finding]:
             continue
         items = grouped.get(bar.date, ())
         base = previous.close * _base_price(i.factor for i in items if i.usable)
-        band = ctx.profile.band_limit(previous.close)
+        band, band_source = ctx.profile.band_limit_source(previous.close)
         move = _ratio(bar.close, base)
         if abs(move) - band > ctx.config.tolerance:
             yield ctx.finding(
@@ -281,6 +281,13 @@ def _r_band_limit(ctx: AuditContext) -> Iterator[Finding]:
                 expected_base=base.quantize(_DP),
                 band=_pct(band),
                 observed=_pct(move),
+                band_source=band_source if band_source == "default_band" else None,
+                fix=(
+                    "confirm the market's price-limit ladder; this band is the "
+                    "flat default_band fallback, not a market rule"
+                    if band_source == "default_band"
+                    else None
+                ),
             )
 
 

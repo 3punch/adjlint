@@ -52,10 +52,26 @@ class MarketProfile:
 
     def band_limit(self, previous_close: Decimal) -> Decimal:
         """Daily price-limit band as a fraction, e.g. ``0.03`` for +/-3%."""
+        return self.band_limit_source(previous_close)[0]
+
+    def band_limit_source(self, previous_close: Decimal) -> tuple[Decimal, str]:
+        """Band limit plus where it came from: ``"ladder"`` or ``"default_band"``.
+
+        A profile with no ladder, or a close above every finite rung, falls
+        back to ``default_band`` -- a flat guess, not a market rule. Callers
+        that report a breach need the source so the reader can tell the two
+        apart; a feed audited against a guess must never look like one
+        audited against the market's own ladder.
+        """
         for bound, band in self.band_ladder:
             if bound is None or previous_close <= bound:
-                return band
-        return self.default_band
+                return band, "ladder"
+        return self.default_band, "default_band"
+
+    @property
+    def has_band_ladder(self) -> bool:
+        """True when the profile publishes a price-limit ladder at all."""
+        return bool(self.band_ladder)
 
     def validate(self) -> None:
         if self.default_band <= 0 or self.default_band >= 1:
